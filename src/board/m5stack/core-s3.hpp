@@ -1,16 +1,16 @@
 #pragma once
 
-#include "local/logger.hpp"
-#include "local/soc.hpp"
-#include "local/i2c.hpp"
-#include "local/spi.hpp"
-#include "local/i2s.hpp"
-#include "local/display.hpp"
-#include "registry/touch.hpp"
-#include "registry/lvgl.hpp"
-#include "registry/audio.hpp"
-#include "device/axp2101.hpp"
-#include "device/aw9523.hpp"
+#include "core/logger.hpp"
+#include "core/soc.hpp"
+#include "core/i2c.hpp"
+#include "core/spi.hpp"
+#include "core/i2s.hpp"
+#include "core/display.hpp"
+#include "middleware/touch.hpp"
+#include "middleware/lvgl.hpp"
+#include "middleware/audio.hpp"
+#include "driver/axp2101.hpp"
+#include "driver/aw9523.hpp"
 
 namespace wrapper
 {

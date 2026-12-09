@@ -2,9 +2,9 @@
 #include <esp_lcd_touch_gt911.h>
 #include <string>
 #include "board/m5stack/tab5.hpp"
-#include "device/ili9881c.hpp"
-#include "device/gt911.hpp"
-#include "device/m5stack_tab5_keyboard.hpp"
+#include "driver/ili9881c.hpp"
+#include "driver/gt911.hpp"
+#include "driver/m5stack_tab5_keyboard.hpp"
 
 namespace wrapper
 {

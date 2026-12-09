@@ -5,13 +5,13 @@
 
 #include "esp_lcd_st7789.h"
 #include <cmath>
-#include "local/logger.hpp"
-#include "local/i2c.hpp"
-#include "local/spi.hpp"
-#include "local/display.hpp"
-#include "local/i2s.hpp"
-#include "registry/audio.hpp"
-#include "device/m5stack_cardputer_keyboard.hpp"
+#include "core/logger.hpp"
+#include "core/i2c.hpp"
+#include "core/spi.hpp"
+#include "core/display.hpp"
+#include "core/i2s.hpp"
+#include "middleware/audio.hpp"
+#include "driver/m5stack_cardputer_keyboard.hpp"
 
 namespace wrapper
 {

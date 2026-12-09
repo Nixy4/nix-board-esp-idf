@@ -1,5 +1,5 @@
 #pragma once
-#include "local/i2c.hpp"
+#include "core/i2c.hpp"
 #include <unordered_map>
 #include <vector>
 #include <cstdint>

@@ -1,17 +1,17 @@
 #pragma once
 
-#include "local/logger.hpp"
-#include "local/i2c.hpp"
-#include "local/ledc.hpp"
-#include "local/ldo.hpp"
-#include "local/display-dsi.hpp"
-#include "registry/touch.hpp"
-#include "registry/audio.hpp"
-#include "registry/lvgl.hpp"
-#include "device/pi4ioe5v6408.hpp"
-#include "device/ili9881c.hpp"
-#include "device/gt911.hpp"
-#include "device/m5stack_tab5_keyboard.hpp"
+#include "core/logger.hpp"
+#include "core/i2c.hpp"
+#include "core/ledc.hpp"
+#include "core/ldo.hpp"
+#include "core/display-dsi.hpp"
+#include "middleware/touch.hpp"
+#include "middleware/audio.hpp"
+#include "middleware/lvgl.hpp"
+#include "driver/pi4ioe5v6408.hpp"
+#include "driver/ili9881c.hpp"
+#include "driver/gt911.hpp"
+#include "driver/m5stack_tab5_keyboard.hpp"
 
 namespace wrapper
 {

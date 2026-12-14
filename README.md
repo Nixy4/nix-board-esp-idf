@@ -23,7 +23,7 @@
 ## 使用
 
 ```bash
-idf.py add-dependency "nixy4/nix-board-esp-idf^0.1.1"
+idf.py add-dependency "nixy4/nix-board-esp-idf^0.1.2"
 ```
 
 ```cpp
@@ -50,10 +50,19 @@ extern "C" void app_main()
 
 板的初始化按顺序执行即可，每个 `InitXxx()` 只依赖前序步骤建立的总线/设备。
 
+## 注意事项
+
+- **必须启用 Log V2：`CONFIG_LOG_VERSION_2=y`**
+  （`menuconfig` → `Component config` → `Log` → `Log version` → `V2`）
+  依赖的 `nix-wrapper-esp-idf` 用运行时格式串调用 `ESP_LOGx`，Log V1 下会编译失败。
+  建议直接写进 `sdkconfig.defaults`。
+- 板级源码由 `menuconfig` → `Nix-Board-ESP32` → `Select Nix-Board-ESP32 board` 选择，
+  未选择任何板卡时本组件的 `src/board/**` 不参与编译。
+
 ## 依赖
 
 - ESP-IDF >= 5.5.4
-- `nix-wrapper-esp-idf ^0.2.1`（core / middleware / driver 封装层，随本组件自动拉取）
+- `nixy4/nix-wrapper-esp-idf ^0.2.2`（core / middleware / driver 封装层，随本组件自动拉取）
 
 ## License
 

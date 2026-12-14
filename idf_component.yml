@@ -2,14 +2,15 @@ dependencies:
   idf: ">=5.5.4"
   nixy4/nix-wrapper-esp-idf:
     require: public
-    version: "^0.2.1"
+    version: "^0.2.2"
     # 本地开发（组件以 submodule 形式放在 components/ 下）时用同仓库的 wrapper，
     # 从 registry 安装时该字段被忽略，依赖直接从 registry 解析。
     override_path: "../nix-wrapper-esp-idf"
 repository: https://github.com/Nixy4/nix-board-esp-idf
 url: https://github.com/Nixy4/nix-board-esp-idf
 description: "nix-board-esp-idf board support package (BSP / 设备编排器)"
-version: "0.1.1"
+version: "0.1.2"
+license: "GPL-3.0-only"
 targets:
   - esp32s3
   - esp32p4

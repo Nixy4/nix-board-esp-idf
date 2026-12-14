@@ -3,13 +3,14 @@
 
 #if CONFIG_NIX_BOARD_ESP32_BOARD_LILYGO_T_LORA_PAGER
 
-#include <atomic>
 #include <functional>
+
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "driver/gpio.h"
 #include "esp_codec_dev.h"
 #include "esp_codec_dev_defaults.h"
+#include "esp_sleep.h"
 #include "es8311_codec.h"
 
 #include "core/logger.hpp"
@@ -29,49 +30,12 @@
 namespace wrapper
 {
 
+// =============================================================================
+// 模块常量
+// =============================================================================
+static constexpr TickType_t kBootButtonLongPressTicks = pdMS_TO_TICKS(3000);
 static constexpr TickType_t kBootButtonStartupIgnoreTicks = pdMS_TO_TICKS(1500);
-static constexpr TickType_t kBootButtonDebounceTicks = pdMS_TO_TICKS(80);
-
-static std::atomic<uint32_t> s_boot_button_ignore_until_tick{0};
-static std::atomic<uint32_t> s_boot_button_last_isr_tick{0};
-static std::atomic<uint32_t> s_boot_button_last_trigger_tick{0};
-
-gpio_config_t boot_button_gpio_cfg = {.pin_bit_mask = (1ULL << GPIO_NUM_0),
-                                      .mode = GPIO_MODE_INPUT,
-                                      .pull_up_en = GPIO_PULLUP_ENABLE,
-                                      .pull_down_en = GPIO_PULLDOWN_DISABLE,
-                                      .intr_type = GPIO_INTR_NEGEDGE};
-
-static void boot_button_isr_handler(void* arg)
-{
-    auto* board = static_cast<LilyGoLoraPager*>(arg);
-    if (!board)
-        return;
-
-    const TickType_t now = xTaskGetTickCountFromISR();
-    const TickType_t ignore_until =
-        static_cast<TickType_t>(s_boot_button_ignore_until_tick.load(std::memory_order_relaxed));
-
-    // 上电初期忽略按键中断，过滤 GPIO0 启动瞬态。
-    if (static_cast<int32_t>(now - ignore_until) < 0)
-        return;
-
-    const TickType_t last_tick =
-        static_cast<TickType_t>(s_boot_button_last_isr_tick.load(std::memory_order_relaxed));
-    const int32_t dt = static_cast<int32_t>(now - last_tick);
-
-    // 去抖：忽略短时间内重复下降沿。
-    if (dt >= 0 && static_cast<TickType_t>(dt) < kBootButtonDebounceTicks)
-        return;
-
-    if (gpio_get_level(GPIO_NUM_0) == 0)
-    {
-        s_boot_button_last_isr_tick.store(static_cast<uint32_t>(now), std::memory_order_relaxed);
-        s_boot_button_last_trigger_tick.store(static_cast<uint32_t>(now),
-                                              std::memory_order_relaxed);
-        board->shutdown_requested.store(true, std::memory_order_release);
-    }
-}
+static constexpr uint8_t kBootButtonReleaseSamples = 3;  // 连续 3 次 (约 60 ms) 释放才视为有效
 
 // =============================================================================
 // XL9555 虚拟引脚分配（已确认）
@@ -99,7 +63,22 @@ static constexpr uint32_t kXl9555PinSdEn = 12;      // P14  SD_EN     → SD_VDD
 static constexpr uint8_t kEs8311Addr = 0x30;
 
 // =============================================================================
-// 总线配置
+// BOOT 按钮（GPIO0）——主循环轮询，长按触发关机
+// =============================================================================
+gpio_config_t boot_button_gpio_cfg = {.pin_bit_mask = (1ULL << GPIO_NUM_0),
+                                      .mode = GPIO_MODE_INPUT,
+                                      .pull_up_en = GPIO_PULLUP_ENABLE,
+                                      .pull_down_en = GPIO_PULLDOWN_DISABLE,
+                                      .intr_type = GPIO_INTR_DISABLE};
+
+static bool s_boot_button_armed = false;         // 先观察到稳定释放后才允许触发
+static TickType_t s_boot_button_press_tick = 0;  // 本次按下的起始 tick
+static bool s_boot_button_fired = false;         // 本次长按已触发，防止重复执行
+static TickType_t s_boot_button_ignore_until_tick = 0;  // 复位后启动屏蔽截止 tick
+static uint8_t s_boot_button_release_samples = 0;       // 连续释放采样计数
+
+// =============================================================================
+// core 层：总线与基础外设配置
 // =============================================================================
 
 // I2C 总线（共用：XL9555、BQ25896、TCA8418、ES8311）
@@ -221,14 +200,22 @@ I2sChanStdConfig i2s_chan_cfg(
     false         // invert_ws
 );
 
-// XL9555 设备配置
-I2cDeviceConfig xl9555_dev_cfg(Xl9555::DEFAULT_ADDR, Xl9555::DEFAULT_SPEED);
+// SdSpi — SPI 模式 SD 卡（CS=GPIO21）
+// 卡检测（SD_DET）通过 XL9555 kXl9555PinSdDet，非直连 GPIO，故传 SDSPI_SLOT_NO_CD。
+SdSpiDevConfig sd_spi_dev_cfg(GPIO_NUM_21,       // gpio_cs
+                              SDSPI_SLOT_NO_CD,  // gpio_cd（经 XL9555，非直连）
+                              SDSPI_SLOT_NO_WP   // gpio_wp
+);
 
-// BQ25896 设备配置
-I2cDeviceConfig bq25896_dev_cfg(Bq25896::DEFAULT_ADDR, Bq25896::DEFAULT_SPEED);
+SdSpiMountConfig sd_spi_mount_cfg(false,  // format_if_mount_failed
+                                  5,      // max_files
+                                  0,      // allocation_unit_size（0 = 自动）
+                                  false   // disk_status_check_enable
+);
 
-// TCA8418 设备配置
-I2cDeviceConfig tca8418_dev_cfg(Tca8418::DEFAULT_ADDR, Tca8418::DEFAULT_SPEED);
+// =============================================================================
+// middleware 层：音频 / LVGL 配置
+// =============================================================================
 
 // LVGL 移植层
 LvglPortConfig lvgl_port_cfg(5,                                    // task_priority
@@ -261,21 +248,21 @@ LvglDisplayConfig lvgl_display_cfg(480 * 60,                // 缓冲区大小�
 
 LvglTouchConfig lvgl_touch_cfg(0.0f, 0.0f);
 
-// SdSpi — SPI 模式 SD 卡（CS=GPIO21）
-// 卡检测（SD_DET）通过 XL9555 kXl9555PinSdDet，非直连 GPIO，故传 SDSPI_SLOT_NO_CD。
-SdSpiDevConfig sd_spi_dev_cfg(GPIO_NUM_21,       // gpio_cs
-                              SDSPI_SLOT_NO_CD,  // gpio_cd（经 XL9555，非直连）
-                              SDSPI_SLOT_NO_WP   // gpio_wp
-);
+// =============================================================================
+// driver 层：扩展芯片配置
+// =============================================================================
 
-SdSpiMountConfig sd_spi_mount_cfg(false,  // format_if_mount_failed
-                                  5,      // max_files
-                                  0,      // allocation_unit_size（0 = 自动）
-                                  false   // disk_status_check_enable
-);
+// XL9555 设备配置
+I2cDeviceConfig xl9555_dev_cfg(Xl9555::DEFAULT_ADDR, Xl9555::DEFAULT_SPEED);
+
+// BQ25896 设备配置
+I2cDeviceConfig bq25896_dev_cfg(Bq25896::DEFAULT_ADDR, Bq25896::DEFAULT_SPEED);
+
+// TCA8418 设备配置
+I2cDeviceConfig tca8418_dev_cfg(Tca8418::DEFAULT_ADDR, Tca8418::DEFAULT_SPEED);
 
 // =============================================================================
-// 日志实例
+// core 层：日志实例
 // =============================================================================
 Logger l_i2c("LoraPager", "I2C", "Bus");
 Logger l_spi("LoraPager", "SPI", "Bus");
@@ -293,26 +280,24 @@ Logger l_sd("LoraPager", "SPI", "SD");
 Logger l_boot("LoraPager", "BootButton");
 
 // =============================================================================
-// 设备 / 总线实例（文件作用域，只构造一次）
+// core 层：总线与基础外设实例
 // =============================================================================
 I2cBus i2c_bus(l_i2c);
 SpiBus spi_bus(l_spi);
 I2sBus i2s_bus(l_i2s);
-Xl9555 xl9555(l_xlio);
-St7796 display(l_disp);
 LedcTimer ledc_timer(l_ledc);
 LedcChannel ledc_channel(l_ledc);
-AudioCodec audio_codec(l_audio);
-LvglPort lvgl_port(l_lvgl);
-Tca8418 tca8418(l_kb);
-Bq25896 bq25896(l_pmu);
-Encoder encoder;  // 旋转编码器（A=GPIO40, B=GPIO41, 按钮=GPIO7）
-// 高层键盘驱动（封装 TCA8418，含模式解码）
-LilyGoLoRaPagerKeyboard keyboard_driver(l_kbdrv, tca8418);
+Encoder encoder;     // 旋转编码器（A=GPIO40, B=GPIO41, 按钮=GPIO7）
 SdSpi sd_spi(l_sd);  // SD 卡（SPI 模式，CS=GPIO21）
 
 // =============================================================================
-// ES8311 编解码器工厂 lambda
+// middleware 层：音频 / LVGL 实例
+// =============================================================================
+AudioCodec audio_codec(l_audio);
+LvglPort lvgl_port(l_lvgl);
+
+// =============================================================================
+// middleware 层：ES8311 编解码器工厂 lambda
 // =============================================================================
 std::function<esp_err_t()> spk_codec_new_func = []() -> esp_err_t
 {
@@ -371,12 +356,22 @@ std::function<esp_err_t()> mic_codec_new_func = []() -> esp_err_t
 };
 
 // =============================================================================
-// LilyGoLoraPager 成员函数实现
+// driver 层：扩展芯片实例
+// =============================================================================
+Xl9555 xl9555(l_xlio);
+St7796 display(l_disp);
+Tca8418 tca8418(l_kb);
+Bq25896 bq25896(l_pmu);
+// 高层键盘驱动（封装 TCA8418，含模式解码）
+LilyGoLoRaPagerKeyboard keyboard_driver(l_kbdrv, tca8418);
+
+// =============================================================================
+// 成员函数：初始化（按调用顺序）
 // =============================================================================
 
 bool LilyGoLoraPager::InitBootButton()
 {
-    // 0. 初始化 GPIO0（BOOT 按钮）为输入，低电平触发软件关机
+    // 0. 初始化 GPIO0（BOOT 按钮）为输入，由主循环轮询电平
     if (gpio_config(&boot_button_gpio_cfg) != ESP_OK)
     {
         l_boot.Error("Failed to configure boot button GPIO0.");
@@ -384,28 +379,33 @@ bool LilyGoLoraPager::InitBootButton()
     }
 
     const TickType_t now = xTaskGetTickCount();
-    s_boot_button_last_isr_tick.store(static_cast<uint32_t>(now), std::memory_order_relaxed);
-    s_boot_button_last_trigger_tick.store(0, std::memory_order_relaxed);
-    s_boot_button_ignore_until_tick.store(
-        static_cast<uint32_t>(now + kBootButtonStartupIgnoreTicks), std::memory_order_relaxed);
-    l_boot.Info("Boot button guard: startup_ignore=%lu ms, debounce=%lu ms",
-                static_cast<unsigned long>(pdTICKS_TO_MS(kBootButtonStartupIgnoreTicks)),
-                static_cast<unsigned long>(pdTICKS_TO_MS(kBootButtonDebounceTicks)));
+    s_boot_button_armed = false;
+    s_boot_button_press_tick = 0;
+    s_boot_button_fired = false;
+    s_boot_button_release_samples = 0;
+    s_boot_button_ignore_until_tick = now + kBootButtonStartupIgnoreTicks;
 
-    esp_err_t ret = gpio_install_isr_service(0);
-    if (ret != ESP_OK && ret != ESP_ERR_INVALID_STATE)
+    // 独立任务轮询，避免主循环被其他阻塞操作拖住时按键失效
+    BaseType_t ret = xTaskCreate(
+        [](void* arg)
+        {
+            auto* board = static_cast<LilyGoLoraPager*>(arg);
+            for (;;)
+            {
+                board->BootButtonHandler();
+                vTaskDelay(pdMS_TO_TICKS(20));
+            }
+        },
+        "boot_button", 4096, this, 3, nullptr);
+    if (ret != pdPASS)
     {
-        l_boot.Error("Failed to install GPIO ISR service: %s", esp_err_to_name(ret));
+        l_boot.Error("Failed to create boot button task");
         return false;
     }
 
-    ret = gpio_isr_handler_add(GPIO_NUM_0, boot_button_isr_handler, this);
-    if (ret != ESP_OK)
-    {
-        l_boot.Error("Failed to add boot button ISR: %s", esp_err_to_name(ret));
-        return false;
-    }
-
+    l_boot.Info("Boot button ready (GPIO0 level=%d, long-press %lu ms)",
+                gpio_get_level(GPIO_NUM_0),
+                static_cast<unsigned long>(pdTICKS_TO_MS(kBootButtonLongPressTicks)));
     return true;
 }
 
@@ -665,20 +665,70 @@ bool LilyGoLoraPager::SetPeripheralPower(uint32_t xl9555_pin, bool enable)
 
 void LilyGoLoraPager::BootButtonHandler()
 {
-    if (shutdown_requested.exchange(false, std::memory_order_acquire))
-    {
-        const TickType_t now = xTaskGetTickCount();
-        const TickType_t trig_tick = static_cast<TickType_t>(
-            s_boot_button_last_trigger_tick.load(std::memory_order_relaxed));
-        const uint32_t latency_ms =
-            (trig_tick == 0) ? 0u : static_cast<uint32_t>(pdTICKS_TO_MS(now - trig_tick));
+    const TickType_t now = xTaskGetTickCount();
 
-        l_boot.Error("Boot button pressed, shutdown requested.");
-        l_boot.Info("Boot button event: trigger_tick=%lu, handle_tick=%lu, latency=%lu ms",
-                    static_cast<unsigned long>(trig_tick), static_cast<unsigned long>(now),
-                    static_cast<unsigned long>(latency_ms));
-        GetPmu().Shutdown();
+    // 复位后启动屏蔽：等待电源与按键电平稳定，期间不允许触发。
+    if (static_cast<int32_t>(now - s_boot_button_ignore_until_tick) < 0)
+    {
+        s_boot_button_armed = false;
+        s_boot_button_press_tick = 0;
+        s_boot_button_fired = false;
+        s_boot_button_release_samples = 0;
+        return;
     }
+
+    const bool pressed = (gpio_get_level(GPIO_NUM_0) == 0);
+
+    if (!pressed)
+    {
+        if (s_boot_button_release_samples < kBootButtonReleaseSamples)
+            ++s_boot_button_release_samples;
+        if (s_boot_button_release_samples >= kBootButtonReleaseSamples)
+            s_boot_button_armed = true;
+
+        if (s_boot_button_armed && s_boot_button_press_tick != 0)
+            l_boot.Debug("Boot button released");
+        s_boot_button_press_tick = 0;
+        s_boot_button_fired = false;
+        return;
+    }
+
+    s_boot_button_release_samples = 0;
+
+    // 上电/复位时按键已按住：必须先观察到稳定释放才允许触发，过滤启动瞬态。
+    if (!s_boot_button_armed)
+        return;
+
+    if (s_boot_button_press_tick == 0)
+    {
+        s_boot_button_press_tick = now;
+        l_boot.Info("Boot button pressed (GPIO0 low), hold %lu ms to shut down",
+                    static_cast<unsigned long>(pdTICKS_TO_MS(kBootButtonLongPressTicks)));
+        return;
+    }
+
+    if (s_boot_button_fired)
+        return;
+
+    if (now - s_boot_button_press_tick < kBootButtonLongPressTicks)
+        return;
+
+    s_boot_button_fired = true;
+    l_boot.Info("Boot button held for %lu ms, shutting down.",
+                static_cast<unsigned long>(pdTICKS_TO_MS(now - s_boot_button_press_tick)));
+
+    // VBUS 接入时 BATFET_DIS 无法切断 VSYS，退化为深睡（需按 RESET 唤醒）。
+    if (GetPmu().IsVbusPresent())
+    {
+        l_boot.Warning("VBUS present, BATFET cannot cut power; entering deep sleep.");
+        SetDisplayBrightness(0);
+        vTaskDelay(pdMS_TO_TICKS(50));
+        esp_deep_sleep_start();
+        return;  // esp_deep_sleep_start() 正常不返回，防御性返回
+    }
+
+    if (!GetPmu().Shutdown())
+        l_boot.Error("PMU shutdown failed.");
 }
 
 void LilyGoLoraPager::KeyboardHandler() { GetKeyboardDriver().Poll(); }

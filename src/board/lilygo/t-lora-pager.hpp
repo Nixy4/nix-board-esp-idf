@@ -60,8 +60,6 @@ class LilyGoLoraPager
     int display_brightness_ = 0;  // 当前背光亮度（0-100%）
 
    public:
-    std::atomic<bool> shutdown_requested{false};
-
     static LilyGoLoraPager& GetInstance()
     {
         static LilyGoLoraPager instance;
@@ -72,7 +70,7 @@ class LilyGoLoraPager
     // 初始化 — 按顺序调用
     // -----------------------------------------------------------------------
 
-    bool InitBootButton();  // GPIO0 低电平触发软件关机
+    bool InitBootButton();  // GPIO0 长按 3 秒触发软件关机
 
     /** @brief 初始化 I²C 总线 + XL9555 IO 扩展器 + BQ25896 充电器 */
     bool InitCoreBusAndIoExpander();

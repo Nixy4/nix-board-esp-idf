@@ -1,9 +1,9 @@
 set(INCLUDE_DIRS "src")
 set(REQUIRES_ESP_IDF "")
 set(REQUIRES_ESP_REGISTRY "")
-set(REQUIRES_PROJECT
-  "nix-wrapper-esp-idf"
-)
+# nix-wrapper-esp-idf 由 idf_component.yml 的依赖（require: public）自动加入 REQUIRES，
+# 这里不写死组件名：registry 安装时组件名是 nixy4__nix-wrapper-esp-idf。
+set(REQUIRES_PROJECT "")
 
 set(REQUIRES ${REQUIRES_ESP_IDF} ${REQUIRES_ESP_REGISTRY} ${REQUIRES_PROJECT})
 set(PRIV_REQUIRES "")
